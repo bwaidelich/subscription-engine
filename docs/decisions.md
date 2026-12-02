@@ -208,3 +208,24 @@ A parameter added to `EventStoreAdapter::read()` after 2.0 would break every ada
 - **One more query per filtered run.** The snapshot of `lastPosition()`.
 - **Changing a filter is not detected.** Events that the old filter excluded are not handled. Use a new id or `reset()`.
 - **Events appended after the snapshot** are read by the next run. A subscription stays `BOOTING` until a run reaches the end.
+
+## Changed run modes
+
+### Context
+
+The run mode of a subscriber was only stored when its subscription was discovered. Changing it afterwards had no effect ([#25](https://github.com/bwaidelich/subscription-engine/issues/25)). Only `setup()` uses the run mode, to decide the transition of `NEW` and `BOOTING` subscriptions.
+
+### Decisions
+
+| # | Topic | Decision | Why |
+|---|-------|----------|-----|
+| 1 | `ACTIVE` subscriptions | Only the stored run mode changes, the position is kept. A replay requires `reset()` and `boot()` | Replaying automatically could send every past email again because of one changed line. Moving to the end could skip events of a lagging subscription |
+| 2 | `NEW` and `BOOTING` subscriptions | `setup()` decides the transition by the new run mode | Same rules as for an unchanged run mode, see [The reset() race](#the-reset-race-target-20) decision 9. Changing the run mode followed by `reset()` and `setup()` works as expected |
+| 3 | When it is updated | Only in `setup()`, for the subscriptions it processes, in the transaction of the transition and after the setup function succeeded | It runs once per deployment and is the only place that uses the run mode. In catch-ups, old and new workers would overwrite each other during a rolling deployment |
+| 4 | Engine event | `SubscriptionRunModeChanged`, dispatched after the commit and before the event of the setup | Nothing else shows the change of an `ACTIVE` subscription |
+| 5 | `RunMode::ONCE` | Stored like any other run mode | The engine does not treat it differently from `FROM_BEGINNING`. Implementing or removing it is a separate decision |
+
+### Known consequences
+
+- **A partially booted projection can stay incomplete.** Changing a `BOOTING` subscription to `FROM_NOW` skips its remaining past events.
+- **`ERROR`, `DETACHED` and `RESETTING` subscriptions show the old run mode** until they are reset and set up again. This has no effect on how they are processed.
