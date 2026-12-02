@@ -910,6 +910,85 @@ final class SubscriptionEngineTest extends TestCase
         $this->assertSubscriptions(['id' => 's1', 'status' => 'RESETTING', 'position' => 2, 'error' => null]);
     }
 
+    /**
+     * @return iterable<array{SubscriptionStatus, RunMode, RunMode, string, int, string}>
+     */
+    public static function changedRunModes(): iterable
+    {
+        $activeSetup = 'ActiveSubscriptionSetup: Active subscriber for "s1" has been re-setup';
+        $wasSetup = 'SubscriberWasSetup: Subscriber for "s1" has been setup, changing status from %s to %s';
+        yield 'active, to FROM_BEGINNING' => [SubscriptionStatus::ACTIVE, RunMode::FROM_NOW, RunMode::FROM_BEGINNING, 'ACTIVE', 1, $activeSetup];
+        yield 'active, to FROM_NOW' => [SubscriptionStatus::ACTIVE, RunMode::FROM_BEGINNING, RunMode::FROM_NOW, 'ACTIVE', 1, $activeSetup];
+        yield 'booting, to FROM_BEGINNING' => [SubscriptionStatus::BOOTING, RunMode::FROM_NOW, RunMode::FROM_BEGINNING, 'BOOTING', 1, sprintf($wasSetup, 'BOOTING', 'BOOTING')];
+        yield 'booting, to FROM_NOW' => [SubscriptionStatus::BOOTING, RunMode::FROM_BEGINNING, RunMode::FROM_NOW, 'ACTIVE', 3, sprintf($wasSetup, 'BOOTING', 'ACTIVE')];
+        yield 'new, to FROM_BEGINNING' => [SubscriptionStatus::NEW, RunMode::FROM_NOW, RunMode::FROM_BEGINNING, 'BOOTING', 1, sprintf($wasSetup, 'NEW', 'BOOTING')];
+        yield 'new, to FROM_NOW' => [SubscriptionStatus::NEW, RunMode::FROM_BEGINNING, RunMode::FROM_NOW, 'ACTIVE', 3, sprintf($wasSetup, 'NEW', 'ACTIVE')];
+    }
+
+    #[DataProvider('changedRunModes')]
+    public function test_setup_reflects_a_changed_run_mode(SubscriptionStatus $status, RunMode $previousRunMode, RunMode $newRunMode, string $expectedStatus, int $expectedPosition, string $expectedSetupEvent): void
+    {
+        $this->eventStore->append(1);
+        $this->eventStore->append(1);
+        $this->eventStore->append(1);
+        $this->subscriptionStore->_setSubscriptions(Subscription::create(id: 's1', runMode: $previousRunMode, status: $status)->with(position: Position::fromInteger(1)));
+        $engine = $this->subscriptionEngine(Subscriber::create(id: 's1', handler: fn () => null, runMode: $newRunMode));
+
+        self::assertTrue($engine->setup()->successful());
+
+        self::assertSame($newRunMode, $engine->getSubscription(SubscriptionId::fromString('s1'))?->runMode);
+        $this->assertSubscriptions(['id' => 's1', 'status' => $expectedStatus, 'position' => $expectedPosition, 'error' => null]);
+        $this->assertEmittedEngineEvents(
+            'SetupStarted: Start to setup',
+            sprintf('SubscriptionRunModeChanged: Run mode of subscription "s1" has been changed from %s to %s', $previousRunMode->value, $newRunMode->value),
+            $expectedSetupEvent,
+        );
+    }
+
+    public function test_setup_keeps_the_position_written_by_a_worker_if_the_run_mode_of_an_active_subscription_changed(): void
+    {
+        $this->eventStore->append(1);
+        $this->eventStore->append(1);
+        $this->eventStore->append(1);
+        $this->subscriptionStore->_setSubscriptions(self::subscriptionAt('s1', SubscriptionStatus::ACTIVE, 0));
+        $worker = $this->subscriptionEngine(Subscriber::create(id: 's1', handler: fn () => null));
+        $engine = $this->subscriptionEngine(Subscriber::create(id: 's1', handler: fn () => null, runMode: RunMode::FROM_NOW, setup: fn () => $worker->catchUpActive(limit: 2)));
+
+        $engine->setup();
+
+        self::assertSame(RunMode::FROM_NOW, $engine->getSubscription(SubscriptionId::fromString('s1'))?->runMode);
+        $this->assertSubscriptions(['id' => 's1', 'status' => 'ACTIVE', 'position' => 2, 'error' => null]);
+    }
+
+    public function test_setup_does_not_change_the_run_mode_if_the_setup_function_fails(): void
+    {
+        $this->subscriptionStore->_setSubscriptions(Subscription::create(id: 's1', runMode: RunMode::FROM_BEGINNING, status: SubscriptionStatus::ACTIVE));
+        $engine = $this->subscriptionEngine(Subscriber::create(id: 's1', handler: fn () => null, runMode: RunMode::FROM_NOW, setup: fn () => throw new \RuntimeException('Exception from s1 setup function')));
+
+        self::assertFalse($engine->setup()->successful());
+
+        $subscription = $engine->getSubscription(SubscriptionId::fromString('s1'));
+        self::assertSame(SubscriptionStatus::ERROR, $subscription?->status);
+        self::assertSame(RunMode::FROM_BEGINNING, $subscription->runMode);
+    }
+
+    public function test_setup_only_changes_the_run_mode_of_subscriptions_matching_the_criteria(): void
+    {
+        $this->subscriptionStore->_setSubscriptions(
+            Subscription::create(id: 's1', runMode: RunMode::FROM_BEGINNING, status: SubscriptionStatus::ACTIVE),
+            Subscription::create(id: 's2', runMode: RunMode::FROM_BEGINNING, status: SubscriptionStatus::ACTIVE),
+        );
+        $engine = $this->subscriptionEngine(
+            Subscriber::create(id: 's1', handler: fn () => null, runMode: RunMode::FROM_NOW),
+            Subscriber::create(id: 's2', handler: fn () => null, runMode: RunMode::FROM_NOW),
+        );
+
+        $engine->setup(SubscriptionEngineCriteria::create(['s1']));
+
+        self::assertSame(RunMode::FROM_NOW, $engine->getSubscription(SubscriptionId::fromString('s1'))?->runMode);
+        self::assertSame(RunMode::FROM_BEGINNING, $engine->getSubscription(SubscriptionId::fromString('s2'))?->runMode);
+    }
+
     public function test_setup_rolls_back_and_rethrows_if_the_transition_fails(): void
     {
         $this->subscriptionStore->_setSubscriptions(Subscription::create(id: 's1', runMode: RunMode::FROM_BEGINNING, status: SubscriptionStatus::NEW));

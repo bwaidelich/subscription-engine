@@ -36,10 +36,11 @@ final readonly class Subscription
         SubscriptionStatus|null $status = null,
         Position|null $position = null,
         SubscriptionError|null $error = null,
+        RunMode|null $runMode = null,
     ): self {
         return new self(
             $this->id,
-            $this->runMode,
+            $runMode ?? $this->runMode,
             $status ?? $this->status,
             $position ?? $this->position,
             $error ?? $this->error,

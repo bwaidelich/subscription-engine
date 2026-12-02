@@ -8,6 +8,7 @@ The technical details behind the [README](../README.md). You don't need them to 
 - [Bounded catch-ups](#bounded-catch-ups)
 - [Concurrent workers](#concurrent-workers)
 - [Filtered subscribers](#filtered-subscribers)
+- [Changing the run mode](#changing-the-run-mode)
 - [`reset()` and `setup()` with running workers](#reset-and-setup-with-running-workers)
 - [Exceptions during a catch-up](#exceptions-during-a-catch-up)
 - [Writing your own store or adapter](#writing-your-own-store-or-adapter)
@@ -108,6 +109,19 @@ Subscriber::create(
 - The filter is not persisted. Changing it does not pass the events that the old filter excluded, use a new subscriber id or `reset()` for that
 
 See [decisions.md](./decisions.md#filtered-reads-target-20) for the reasoning.
+
+## Changing the run mode
+
+If you change the run mode of an existing subscriber, the next `setup()` updates its subscription and dispatches a `SubscriptionRunModeChanged` engine event. What else happens depends on the status:
+
+- `ACTIVE`: Nothing, the position stays the same. To handle past events after changing to `FROM_BEGINNING`, call `reset()` and `boot()`
+- `BOOTING`: With `FROM_NOW` the subscription moves to the end of the event log and becomes `ACTIVE`. With `FROM_BEGINNING` it continues from its position
+- `ERROR`, `DETACHED` and `RESETTING`: `setup()` ignores these, so they keep the old run mode until they are reset and set up again
+
+> [!WARNING]
+> Changing a partially booted subscriber to `FROM_NOW` skips the past events it has not handled yet, so its projection stays incomplete.
+
+See [decisions.md](./decisions.md#changed-run-modes) for the reasoning.
 
 ## `reset()` and `setup()` with running workers
 

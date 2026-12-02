@@ -29,6 +29,7 @@ use Wwwision\SubscriptionEngine\Engine\EngineEvent\SubscriberWasSetup;
 use Wwwision\SubscriptionEngine\Engine\EngineEvent\SubscriptionActivated;
 use Wwwision\SubscriptionEngine\Engine\EngineEvent\SubscriptionDetached;
 use Wwwision\SubscriptionEngine\Engine\EngineEvent\SubscriptionDiscovered;
+use Wwwision\SubscriptionEngine\Engine\EngineEvent\SubscriptionRunModeChanged;
 use Wwwision\SubscriptionEngine\Engine\Error;
 use Wwwision\SubscriptionEngine\Engine\Errors;
 use Wwwision\SubscriptionEngine\Engine\Exception\RecursiveCatchUpException;
@@ -233,6 +234,8 @@ final class SubscriptionEngine
      * If the setup fails, the subscription will be in the {@see SubscriptionStatus::ERROR} state and a corresponding {@see Error} is returned
      *
      * The handler runs without a lock, so that it can use DDL. A worker can change the subscription in the meantime, so the transition is decided by its fresh state
+     *
+     * The run mode of the subscriber replaces a different one of the subscription. This never moves the position of an ACTIVE subscription
      */
     private function setupSubscription(Subscription $subscription): ?Error
     {
@@ -270,20 +273,28 @@ final class SubscriptionEngine
             }
         }
 
-        $freshSubscription = $this->transactional(function () use ($subscription) {
+        $previousRunMode = $subscription->runMode;
+        $freshSubscription = $this->transactional(function () use ($subscription, $subscriber, &$previousRunMode) {
             $freshSubscription = $this->findSubscriptionToSetUpForUpdate($subscription->id);
-            if ($freshSubscription === null || $freshSubscription->status === SubscriptionStatus::ACTIVE) {
-                return $freshSubscription;
+            if ($freshSubscription === null) {
+                return null;
             }
-            if ($freshSubscription->runMode === RunMode::FROM_NOW) {
+            $previousRunMode = $freshSubscription->runMode;
+            $freshSubscription = $freshSubscription->with(runMode: $subscriber->runMode);
+            if ($freshSubscription->status !== SubscriptionStatus::ACTIVE && $freshSubscription->runMode === RunMode::FROM_NOW) {
                 $this->subscriptionStore->update($freshSubscription->with(status: SubscriptionStatus::ACTIVE, position: $this->eventStoreAdapter->lastPosition()));
             } elseif ($freshSubscription->status === SubscriptionStatus::NEW) {
                 $this->subscriptionStore->update($freshSubscription->with(status: SubscriptionStatus::BOOTING));
+            } elseif ($freshSubscription->runMode !== $previousRunMode) {
+                $this->subscriptionStore->update($freshSubscription);
             }
             return $freshSubscription;
         });
         if ($freshSubscription === null) {
             return null;
+        }
+        if ($freshSubscription->runMode !== $previousRunMode) {
+            $this->dispatchEngineEvent(new SubscriptionRunModeChanged($freshSubscription, previousRunMode: $previousRunMode, newRunMode: $freshSubscription->runMode));
         }
         if ($freshSubscription->status === SubscriptionStatus::ACTIVE) {
             $this->dispatchEngineEvent(new ActiveSubscriptionSetup($freshSubscription));

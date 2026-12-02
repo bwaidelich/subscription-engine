@@ -160,6 +160,8 @@ Subscriber::create(
 );
 ```
 
+You can also [change the run mode](./docs/how-it-works.md#changing-the-run-mode) of an existing subscriber. This does not replay or skip events of an active one.
+
 ### Deploy
 
 Run this once per deployment, not in every process:
