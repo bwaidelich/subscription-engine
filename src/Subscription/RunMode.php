@@ -20,7 +20,9 @@ enum RunMode : string
     case FROM_NOW = 'FROM_NOW';
 
     /**
-     * Handle all events only once (rarely useful for one-time processes, like migrations)
+     * Was meant for one-time processes, like migrations, but has never been implemented: It behaves exactly like {@see self::FROM_BEGINNING}
+     *
+     * @deprecated since 2.1, will be removed in 3.0. Use {@see self::FROM_BEGINNING} instead and call setup() to update existing subscriptions
      */
     case ONCE = 'ONCE';
 }
