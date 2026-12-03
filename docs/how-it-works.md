@@ -51,6 +51,8 @@ stateDiagram-v2
 
 **Exactly once** only applies to handlers that write through the connection of the subscription store: Their changes are part of the transaction of the catch-up. Handlers that write anywhere else get **at-least-once**, because a batch is repeated if a process is killed or a run fails.
 
+This also applies to handlers that append new events, if the event store uses a different connection. For the DCB event store, see [Subscribers that append events](https://github.com/bwaidelich/subscription-engine-dcb-adapter#subscribers-that-append-events) for how to prevent duplicates.
+
 Events of a subscription are always handled in order.
 
 ## Bounded catch-ups
