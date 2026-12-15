@@ -229,3 +229,22 @@ The run mode of a subscriber was only stored when its subscription was discovere
 
 - **A partially booted projection can stay incomplete.** Changing a `BOOTING` subscription to `FROM_NOW` skips its remaining past events.
 - **`ERROR`, `DETACHED` and `RESETTING` subscriptions show the old run mode** until they are reset and set up again. This has no effect on how they are processed.
+
+## Booting `FROM_NOW` after a reset (target: 2.2)
+
+### Context
+
+`reset()` moves every subscription to `BOOTING` at the first event. A following `boot()` passed all past events to `FROM_NOW` subscribers as well, so a subscriber that sends emails sent them all again. Only calling `setup()` instead of `boot()` avoided that, which is easy to miss, and a subscription that was set back to the first event in the database had no protection at all.
+
+### Decisions
+
+| # | Topic | Decision | Why |
+|---|-------|----------|-----|
+| 1 | Where | In the catch-up of `BOOTING` subscriptions, so `boot()` and `bootNext()`. `reset()` still moves every subscription to the first event | `reset()` keeps one meaning. The catch-up also covers subscriptions that were set back in the database, and runs under the lock of the claimed subscription |
+| 2 | Which subscriptions | `BOOTING`, at the first event, and the subscriber has the run mode `FROM_NOW` | A `FROM_NOW` subscription at the first event has never handled anything. One that is partially booted continues from its position, see [Changed run modes](#changed-run-modes) |
+| 3 | Run mode of the subscriber, not of the subscription | The subscriber decides | It is what the code says now. The stored run mode is only updated by `setup()` and may be outdated |
+| 4 | Engine event | `PastEventsSkipped` with the new position. No `SubscriptionActivated` for these | Skipping history is what a log should show. `SubscriptionActivated` stands for a completed boot |
+
+### Known consequences
+
+- **A `FROM_NOW` subscriber can no longer be replayed with `reset()` and `boot()`.** To pass past events to it, change its run mode to `FROM_BEGINNING` first.

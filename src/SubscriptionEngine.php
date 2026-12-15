@@ -17,6 +17,7 @@ use Wwwision\SubscriptionEngine\Engine\EngineEvent\FailedToResetSubscriber;
 use Wwwision\SubscriptionEngine\Engine\EngineEvent\FailedToSetupSubscriber;
 use Wwwision\SubscriptionEngine\Engine\EngineEvent\NoResetResetFunctionDefined;
 use Wwwision\SubscriptionEngine\Engine\EngineEvent\NoSubscriptionsFound;
+use Wwwision\SubscriptionEngine\Engine\EngineEvent\PastEventsSkipped;
 use Wwwision\SubscriptionEngine\Engine\EngineEvent\ResetAlreadyInProgress;
 use Wwwision\SubscriptionEngine\Engine\EngineEvent\ResetStarted;
 use Wwwision\SubscriptionEngine\Engine\EngineEvent\SetupStarted;
@@ -562,6 +563,10 @@ final class SubscriptionEngine
         $numberOfProcessedEvents = 0;
         /** @var array<Error> $errors */
         $errors = [];
+        $subscriptionsToCatchup = $this->skipPastEventsOfResetFromNowSubscriptions($subscriptionsToCatchup);
+        if ($subscriptionsToCatchup->isEmpty()) {
+            return [0, [], false, true];
+        }
         $startPosition = $subscriptionsToCatchup->lowestPosition()?->next() ?? Position::none();
         $this->dispatchEngineEvent(new CatchUpStarted($subscriptionsToCatchup, $startPosition));
 
@@ -645,6 +650,26 @@ final class SubscriptionEngine
         }
         $hadNothingToRead = $upTo !== null ? $startPosition->isAheadOf($upTo) : $numberOfProcessedEvents === 0;
         return [$numberOfProcessedEvents, $errors, $hasPendingEvents, $hadNothingToRead];
+    }
+
+    /**
+     * A booting subscription at the first event was set up or reset. With the run mode FROM_NOW, its subscriber must not receive the past events:
+     * {@see self::setup()} moves it to the end of the event log, this does the same if {@see self::boot()} is called right after {@see self::reset()}
+     *
+     * @return Subscriptions The remaining subscriptions to catch up
+     */
+    private function skipPastEventsOfResetFromNowSubscriptions(Subscriptions $subscriptions): Subscriptions
+    {
+        foreach ($subscriptions as $subscription) {
+            if ($subscription->status !== SubscriptionStatus::BOOTING || !$subscription->position->equals(Position::none()) || $this->subscribers->get($subscription->id)->runMode !== RunMode::FROM_NOW) {
+                continue;
+            }
+            $lastPosition = $this->eventStoreAdapter->lastPosition();
+            $this->subscriptionStore->update($subscription->with(status: SubscriptionStatus::ACTIVE, position: $lastPosition));
+            $this->dispatchEngineEvent(new PastEventsSkipped($subscription, $lastPosition));
+            $subscriptions = $subscriptions->without($subscription->id);
+        }
+        return $subscriptions;
     }
 
     /**

@@ -197,7 +197,7 @@ $engine->boot($criteria);
 ```
 
 > [!WARNING]
-> `reset()` affects **all** subscribers if you don't pass any criteria, and `boot()` passes all past events to them, including the `FROM_NOW` ones: A subscriber that sends emails would send them again. To skip the past events after resetting a `FROM_NOW` subscriber, call `$engine->setup($criteria)` instead of `boot()`.
+> `reset()` affects **all** subscribers if you don't pass any criteria, and `boot()` passes all past events to them. As of version 2.2, subscribers with the run mode `FROM_NOW` are the exception: `boot()` moves them to the end of the event log, so a subscriber that sends emails does not send them again. Before 2.2, call `$engine->setup($criteria)` instead of `boot()` for them.
 
 If you run a worker, or anything else that keeps processing, stop it first when using version 1.x. As of version 2.0 it can [keep running](./docs/how-it-works.md#reset-and-setup-with-running-workers).
 
