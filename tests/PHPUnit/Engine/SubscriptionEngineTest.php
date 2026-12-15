@@ -2298,6 +2298,88 @@ final class SubscriptionEngineTest extends TestCase
     }
 
 
+    public function test_boot_moves_a_reset_FROM_NOW_subscription_to_the_end_of_the_event_log(): void
+    {
+        $this->eventStore->append('event at #1');
+        $this->eventStore->append('event at #2');
+        $this->subscriptionStore->_setSubscriptions(self::subscriptionAt('s1', SubscriptionStatus::ACTIVE, 2));
+        $handledEvents = 0;
+        $subscriptionEngine = $this->subscriptionEngine(Subscriber::create('s1', function () use (&$handledEvents) {
+            $handledEvents++;
+        }, RunMode::FROM_NOW));
+        $subscriptionEngine->reset();
+        $this->emittedEngineEvents = [];
+
+        $result = $subscriptionEngine->boot();
+
+        self::assertSame(0, $handledEvents);
+        $this->assertSubscriptions(['id' => 's1', 'status' => 'ACTIVE', 'position' => 2, 'error' => null]);
+        $this->assertEmittedEngineEvents(
+            'CatchUpInitiated: Initiated catch-up of subscriptions in states BOOTING',
+            'PastEventsSkipped: Subscription "s1" runs FROM_NOW, so it skipped the past events and has been set to ACTIVE at position 2',
+            'CatchUpFinished: Finished catch-up of 1 subscription, processed 0 event (no errors)',
+        );
+        self::assertTrue($result->successful());
+        self::assertSame(0, $result->numberOfProcessedEvents);
+    }
+
+    public function test_bootNext_moves_a_reset_FROM_NOW_subscription_to_the_end_of_the_event_log(): void
+    {
+        $this->eventStore->append('event at #1');
+        $this->eventStore->append('event at #2');
+        $this->subscriptionStore->_setSubscriptions(self::subscriptionAt('s1', SubscriptionStatus::BOOTING, 0));
+        $handledEvents = 0;
+
+        $result = $this->subscriptionEngine(Subscriber::create('s1', function () use (&$handledEvents) {
+            $handledEvents++;
+        }, RunMode::FROM_NOW))->bootNext();
+
+        self::assertSame(0, $handledEvents);
+        self::assertFalse($result->hasPendingEvents);
+        $this->assertSubscriptions(['id' => 's1', 'status' => 'ACTIVE', 'position' => 2, 'error' => null]);
+    }
+
+    public function test_boot_passes_past_events_only_to_the_FROM_BEGINNING_subscriptions_after_a_reset(): void
+    {
+        $this->eventStore->append('event at #1');
+        $this->eventStore->append('event at #2');
+        $this->subscriptionStore->_setSubscriptions(
+            self::subscriptionAt('s1', SubscriptionStatus::BOOTING, 0),
+            self::subscriptionAt('s2', SubscriptionStatus::BOOTING, 0),
+        );
+        $handledEvents = ['s1' => 0, 's2' => 0];
+
+        $this->subscriptionEngine(
+            Subscriber::create('s1', function () use (&$handledEvents) {
+                $handledEvents['s1']++;
+            }, RunMode::FROM_NOW),
+            Subscriber::create('s2', function () use (&$handledEvents) {
+                $handledEvents['s2']++;
+            }),
+        )->boot();
+
+        self::assertSame(['s1' => 0, 's2' => 2], $handledEvents);
+        $this->assertSubscriptions(
+            ['id' => 's1', 'status' => 'ACTIVE', 'position' => 2, 'error' => null],
+            ['id' => 's2', 'status' => 'ACTIVE', 'position' => 2, 'error' => null],
+        );
+    }
+
+    public function test_boot_continues_a_partially_booted_FROM_NOW_subscription(): void
+    {
+        $this->eventStore->append('event at #1');
+        $this->eventStore->append('event at #2');
+        $this->subscriptionStore->_setSubscriptions(self::subscriptionAt('s1', SubscriptionStatus::BOOTING, 1));
+        $handledEvents = 0;
+
+        $this->subscriptionEngine(Subscriber::create('s1', function () use (&$handledEvents) {
+            $handledEvents++;
+        }, RunMode::FROM_NOW))->boot();
+
+        self::assertSame(1, $handledEvents);
+        $this->assertSubscriptions(['id' => 's1', 'status' => 'ACTIVE', 'position' => 2, 'error' => null]);
+    }
+
     private static function subscriptionAt(string $id, SubscriptionStatus $status, int $position): Subscription
     {
         return Subscription::create(id: $id, runMode: RunMode::FROM_BEGINNING, status: $status)->with(position: Position::fromInteger($position));

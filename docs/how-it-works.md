@@ -31,6 +31,7 @@ stateDiagram-v2
     NEW --> BOOTING: setup()
     NEW --> ACTIVE: setup() with FROM_NOW
     BOOTING --> ACTIVE: boot() reached the end of the event log
+    BOOTING --> ACTIVE: boot() with FROM_NOW at the first event
     ACTIVE --> ERROR: handler throws
     BOOTING --> ERROR: handler throws
     ACTIVE --> RESETTING: reset()
@@ -45,7 +46,7 @@ stateDiagram-v2
 
 - `NEW` subscriptions wait for `setup()`, and `ERROR`, `DETACHED` and `RESETTING` are ignored by catch-ups
 - A failing `setup` function moves the subscription to `ERROR` as well
-- `reset()` always moves a subscription to the first event. This also applies to `FROM_NOW`: `boot()` passes all past events to it, while another `setup()` moves it to the end of the event log
+- `reset()` always moves a subscription to the first event. For `FROM_NOW`, `boot()` doesn't pass the past events to it but moves it to the end of the event log, like `setup()` does, and dispatches a `PastEventsSkipped` engine event. A `FROM_NOW` subscription that is partially booted continues from its position
 
 ## What is guaranteed
 
